@@ -7,8 +7,7 @@ plugins {
 android {
     namespace = "com.reep.reep"
     compileSdk = flutter.compileSdkVersion
-    // 使用本机已安装的 NDK，避免沙箱拦截下载 NDK 28.2
-    ndkVersion = "27.3.13750724"
+    ndkVersion = "28.2.13676358"
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17

@@ -1,0 +1,378 @@
+#!/usr/bin/env python3
+import argparse
+import json
+import os
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+import xml.etree.ElementTree as ET
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[4]
+PACKAGE = "com.reep.reep"
+DEFAULT_DEVICE_PREFIX = "emulator-"
+
+
+def fail(message):
+    print(f"reep-verify: {message}", file=sys.stderr)
+    raise SystemExit(1)
+
+
+def need(command):
+    if shutil.which(command) is None:
+        fail(f"required command not found: {command}")
+
+
+def evidence_dir():
+    raw = os.environ.get("REEP_EVIDENCE")
+    if not raw:
+        fail("set REEP_EVIDENCE to a run-specific directory before launching")
+    path = Path(raw).expanduser()
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+def adb_binary():
+    need("adb")
+    return shutil.which("adb")
+
+
+def device_id():
+    selected = os.environ.get("REEP_DEVICE")
+    if selected:
+        return selected
+    output = subprocess.run(
+        [adb_binary(), "devices"], capture_output=True, text=True, check=True
+    ).stdout
+    devices = [
+        line.split()[0]
+        for line in output.splitlines()[1:]
+        if len(line.split()) >= 2 and line.split()[1] == "device"
+    ]
+    if len(devices) == 1:
+        return devices[0]
+    fail("set REEP_DEVICE to one connected emulator serial")
+
+
+def adb(*args, check=True):
+    command = [adb_binary(), "-s", device_id(), *args]
+    result = subprocess.run(command, capture_output=True, text=True)
+    if check and result.returncode != 0:
+        fail(
+            "adb command failed: "
+            + " ".join(command)
+            + "\n"
+            + result.stdout
+            + result.stderr
+        )
+    return result
+
+
+def require_emulator():
+    serial = device_id()
+    if not serial.startswith(DEFAULT_DEVICE_PREFIX) and os.environ.get("REEP_ALLOW_PHYSICAL") != "1":
+        fail(
+            "refusing to drive a non-emulator device; use an emulator or set "
+            "REEP_ALLOW_PHYSICAL=1 for a dedicated test device"
+        )
+
+
+def package_pid():
+    result = adb("shell", "pidof", PACKAGE, check=False)
+    return result.stdout.strip() if result.returncode == 0 else ""
+
+
+def dump_hierarchy():
+    device_path = "/sdcard/reep-verify-window.xml"
+    adb("shell", "uiautomator", "dump", device_path)
+    with tempfile.NamedTemporaryFile(suffix=".xml") as handle:
+        adb("pull", device_path, handle.name)
+        data = Path(handle.name).read_bytes()
+    adb("shell", "rm", "-f", device_path, check=False)
+    return data
+
+
+def nodes():
+    root = ET.fromstring(dump_hierarchy())
+    found = []
+    for node in root.iter("node"):
+        text = node.attrib.get("text", "")
+        description = node.attrib.get("content-desc", "")
+        bounds = node.attrib.get("bounds", "")
+        if text or description:
+            found.append((text, description, bounds))
+    return found
+
+
+def find_node(label, exact=True, first=False):
+    matches = []
+    for text, description, bounds in nodes():
+        values = [value for value in (text, description) if value]
+        if exact and label in values:
+            matches.append((text, description, bounds))
+        elif not exact and any(label in value for value in values):
+            matches.append((text, description, bounds))
+    if not matches:
+        fail(f"text not found in the current UI: {label}")
+    if len(matches) > 1 and not first:
+        rendered = ", ".join(sorted({text or description for text, description, _ in matches}))
+        fail(f"text is ambiguous: {label}; matches: {rendered}")
+    return matches[0]
+
+
+def parse_bounds(label, bounds):
+    try:
+        return tuple(
+            int(value)
+            for value in bounds.strip("[]").replace("][", ",").split(",")
+        )
+    except ValueError:
+        fail(f"invalid node bounds for {label}: {bounds}")
+
+
+def tap_label(label, exact=True, first=False):
+    _, _, bounds = find_node(label, exact=exact, first=first)
+    x1, y1, x2, y2 = parse_bounds(label, bounds)
+    adb("shell", "input", "tap", str((x1 + x2) // 2), str((y1 + y2) // 2))
+
+
+def swipe_label(label, exact=True, first=False):
+    matches = []
+    for text, description, bounds in nodes():
+        values = [value for value in (text, description) if value]
+        if exact and label in values:
+            matches.append((text, description, bounds))
+        elif not exact and any(label in value for value in values):
+            matches.append((text, description, bounds))
+    if not matches:
+        fail(f"text not found in the current UI: {label}")
+    if len(matches) > 1 and not first:
+        rendered = ", ".join(sorted({text or description for text, description, _ in matches}))
+        fail(f"text is ambiguous: {label}; matches: {rendered}")
+    _, _, bounds = matches[0]
+    x1, y1, x2, y2 = parse_bounds(label, bounds)
+    y = (y1 + y2) // 2
+    start_x = x2 - max(1, (x2 - x1) // 5)
+    end_x = x1 + max(1, (x2 - x1) // 5)
+    adb("shell", "input", "swipe", str(start_x), str(y), str(end_x), str(y), "300")
+
+
+def wait_label(label, timeout):
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        try:
+            find_node(label)
+            return
+        except SystemExit:
+            time.sleep(1)
+    fail(f"timed out after {timeout}s waiting for text: {label}")
+
+
+def save_screenshot(path):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    result = subprocess.run(
+        [adb_binary(), "-s", device_id(), "exec-out", "screencap", "-p"],
+        capture_output=True,
+        check=True,
+    )
+    path.write_bytes(result.stdout)
+
+
+def save_hierarchy(path):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(dump_hierarchy())
+
+
+def save_logcat(path):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    result = adb("logcat", "-d", "-v", "threadtime", check=False)
+    path.write_text(result.stdout + result.stderr, encoding="utf-8")
+
+
+def launch_record_path():
+    return evidence_dir() / "launch.json"
+
+
+def write_launch_record(record):
+    launch_record_path().write_text(json.dumps(record, indent=2), encoding="utf-8")
+
+
+def read_launch_record():
+    path = launch_record_path()
+    if not path.exists():
+        fail("no launch record; run reep-verify launch first")
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def launch():
+    need("flutter")
+    require_emulator()
+    evidence = evidence_dir()
+    if package_pid():
+        fail("the Reep app is already running; clean up that instance first")
+
+    adb("shell", "pm", "clear", PACKAGE, check=False)
+    adb(
+        "shell",
+        "cmd",
+        "location",
+        "set-location-enabled",
+        "true",
+        check=False,
+    )
+    log_path = evidence / "flutter-run.log"
+    log = log_path.open("wb")
+    process = subprocess.Popen(
+        ["flutter", "--no-version-check", "run", "--no-pub", "-d", device_id(), "--debug"],
+        cwd=ROOT,
+        stdout=log,
+        stderr=subprocess.STDOUT,
+        start_new_session=True,
+    )
+    record = {
+        "pid": process.pid,
+        "device": device_id(),
+        "package": PACKAGE,
+        "log": str(log_path),
+        "owned": True,
+    }
+    write_launch_record(record)
+
+    timeout_seconds = int(os.environ.get("REEP_LAUNCH_TIMEOUT", "900"))
+    deadline = time.time() + timeout_seconds
+    while time.time() < deadline:
+        if process.poll() is not None:
+            tail = log_path.read_text(encoding="utf-8", errors="replace")[-4000:]
+            fail("flutter run exited before the app became ready:\n" + tail)
+        if package_pid():
+            try:
+                find_node("REEP")
+                adb("shell", "pm", "grant", PACKAGE, "android.permission.ACCESS_FINE_LOCATION")
+                adb("shell", "pm", "grant", PACKAGE, "android.permission.ACCESS_COARSE_LOCATION")
+                print(f"ready device={device_id()} package={PACKAGE}")
+                return
+            except SystemExit:
+                pass
+        time.sleep(1)
+    tail = log_path.read_text(encoding="utf-8", errors="replace")[-4000:]
+    fail(f"timed out after {timeout_seconds}s waiting for the Reep home screen:\n" + tail)
+
+
+def doctor():
+    need("flutter")
+    require_emulator()
+    serial = device_id()
+    state = subprocess.run(
+        [adb_binary(), "devices"], capture_output=True, text=True, check=True
+    ).stdout
+    if not any(line.startswith(serial + "\tdevice") for line in state.splitlines()):
+        fail(f"device is not connected: {serial}")
+    pid = package_pid()
+    if not pid:
+        fail("Reep is not running; run reep-verify launch first")
+    find_node("REEP")
+    package = adb("shell", "dumpsys", "package", PACKAGE).stdout
+    version = next(
+        (line.split("=", 1)[1].strip() for line in package.splitlines() if "versionName=" in line),
+        "unknown",
+    )
+    print(f"ok device={serial} package={PACKAGE} pid={pid} version={version}")
+
+
+def cleanup():
+    record = read_launch_record()
+    pid = int(record["pid"])
+    try:
+        os.kill(pid, signal.SIGTERM)
+    except ProcessLookupError:
+        pass
+    deadline = time.time() + 10
+    while time.time() < deadline:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            break
+        time.sleep(0.2)
+    else:
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+
+    if record.get("owned") and record.get("device") == device_id():
+        adb("shell", "am", "force-stop", PACKAGE, check=False)
+        adb("shell", "pm", "clear", PACKAGE, check=False)
+    print(f"cleanup complete evidence={evidence_dir()}")
+
+
+def main():
+    parser = argparse.ArgumentParser(prog="reep-verify")
+    subparsers = parser.add_subparsers(dest="command", required=True)
+    subparsers.add_parser("doctor")
+    subparsers.add_parser("launch")
+    subparsers.add_parser("cleanup")
+
+    wait_parser = subparsers.add_parser("wait")
+    wait_parser.add_argument("text")
+    wait_parser.add_argument("--timeout", type=int, default=60)
+
+    tap_parser = subparsers.add_parser("tap")
+    tap_parser.add_argument("text")
+
+    swipe_parser = subparsers.add_parser("swipe")
+    swipe_parser.add_argument("text")
+    swipe_parser.add_argument("--first", action="store_true")
+
+    swipe_contains_parser = subparsers.add_parser("swipe-contains")
+    swipe_contains_parser.add_argument("text")
+    swipe_contains_parser.add_argument("--first", action="store_true")
+
+    contains_parser = subparsers.add_parser("tap-contains")
+    contains_parser.add_argument("text")
+    contains_parser.add_argument("--first", action="store_true")
+
+    type_parser = subparsers.add_parser("type")
+    type_parser.add_argument("text")
+
+    screenshot_parser = subparsers.add_parser("screenshot")
+    screenshot_parser.add_argument("name")
+
+    hierarchy_parser = subparsers.add_parser("hierarchy")
+    hierarchy_parser.add_argument("name")
+
+    logcat_parser = subparsers.add_parser("logcat")
+    logcat_parser.add_argument("name")
+
+    args = parser.parse_args()
+    if args.command == "doctor":
+        doctor()
+    elif args.command == "launch":
+        launch()
+    elif args.command == "cleanup":
+        cleanup()
+    elif args.command == "wait":
+        wait_label(args.text, args.timeout)
+    elif args.command == "tap":
+        tap_label(args.text, exact=True)
+    elif args.command == "swipe":
+        swipe_label(args.text, exact=True, first=args.first)
+    elif args.command == "swipe-contains":
+        swipe_label(args.text, exact=False, first=args.first)
+    elif args.command == "tap-contains":
+        tap_label(args.text, exact=False, first=args.first)
+    elif args.command == "type":
+        text = args.text.replace(" ", "%s")
+        adb("shell", "input", "text", text)
+    elif args.command == "screenshot":
+        save_screenshot(evidence_dir() / args.name)
+    elif args.command == "hierarchy":
+        save_hierarchy(evidence_dir() / args.name)
+    elif args.command == "logcat":
+        save_logcat(evidence_dir() / args.name)
+
+
+if __name__ == "__main__":
+    main()
