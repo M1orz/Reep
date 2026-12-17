@@ -34,14 +34,10 @@ dependencies:
   # The following adds the Cupertino Icons font to your application.
   # Use with the CupertinoIcons class for iOS style icons.
   cupertino_icons: ^1.0.8
-  location: ^7.0.1
+  location: ^10.2.0
   shared_preferences: ^2.5.3
   flutter_map: ^8.3.1
   latlong2: ^0.10.1
-
-# path_provider_android 2.3.x 依赖 jni（需要 NDK），用旧版绕过
-dependency_overrides:
-  path_provider_android: 2.2.20
 
 dev_dependencies:
   flutter_test:

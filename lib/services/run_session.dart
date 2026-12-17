@@ -340,10 +340,10 @@ class RunSession extends ChangeNotifier {
     final last = _lastLocation;
     if (last != null) {
       final delta = _haversine(
-        last.latitude ?? 0,
-        last.longitude ?? 0,
-        location.latitude ?? 0,
-        location.longitude ?? 0,
+        last.latitude,
+        last.longitude,
+        location.latitude,
+        location.longitude,
       );
 
       final dt = _timeDiffSeconds(last, location);
@@ -360,8 +360,8 @@ class RunSession extends ChangeNotifier {
     _lastLocation = location;
     _track.add(
       TrackPoint(
-        lat: location.latitude ?? 0,
-        lng: location.longitude ?? 0,
+        lat: location.latitude,
+        lng: location.longitude,
         timestamp: _locationDataToDateTime(location),
       ),
     );
