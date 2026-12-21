@@ -152,38 +152,19 @@ class _WorkoutEditorPageState extends State<WorkoutEditorPage> {
               border: Border(top: BorderSide(color: AppColors.surfaceHigh)),
             ),
             child: Row(
-              children: [
-                Expanded(
-                  child: _TypeSelector(
-                    onSelected: (type) {
-                      setState(() {
-                        _modules = [
-                          ..._modules,
-                          WorkoutModule(
-                            type: type,
-                            unit:
-                                type == WorkoutModuleType.run ||
-                                    type == WorkoutModuleType.rest
-                                ? WorkoutModuleUnit.meters
-                                : WorkoutModuleUnit.minutes,
-                            value:
-                                type == WorkoutModuleType.run ||
-                                    type == WorkoutModuleType.rest
-                                ? 800
-                                : 5,
-                          ),
-                        ];
-                      });
-                      _scrollToBottom();
-                    },
-                  ),
-                ),
-              ],
+              children: [Expanded(child: _TypeSelector(onAdded: _addModule))],
             ),
           ),
         ],
       ),
     );
+  }
+
+  void _addModule(WorkoutModule module) {
+    setState(() {
+      _modules = [..._modules, module];
+    });
+    _scrollToBottom();
   }
 
   void _reorderModule(int oldIndex, int newIndex) {
@@ -264,50 +245,30 @@ class _WorkoutEditorPageState extends State<WorkoutEditorPage> {
   }
 }
 
-/// 模块类型选择器（底部弹出）。
+/// 底部「添加模块」入口，点击弹出两段式底部弹窗。
 class _TypeSelector extends StatelessWidget {
-  const _TypeSelector({required this.onSelected});
+  const _TypeSelector({required this.onAdded});
 
-  final void Function(WorkoutModuleType type) onSelected;
+  final ValueChanged<WorkoutModule> onAdded;
 
   @override
   Widget build(BuildContext context) {
     return GestureDetector(
-      onTap: () {
-        showDialog(
+      onTap: () async {
+        final module = await showModalBottomSheet<WorkoutModule>(
           context: context,
-          builder: (ctx) => Material(
-            color: Colors.transparent,
-            child: Container(
-              constraints: const BoxConstraints(maxHeight: 400),
-              decoration: const BoxDecoration(
-                color: AppColors.surface,
-                borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
-              ),
-              padding: const EdgeInsets.all(24),
-              child: SingleChildScrollView(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text('添加模块', style: Theme.of(ctx).textTheme.titleMedium),
-                    const SizedBox(height: 16),
-                    ...WorkoutModuleType.values.map((type) {
-                      return ListTile(
-                        leading: Icon(_typeIcon(type), color: AppColors.accent),
-                        title: Text(_typeName(type)),
-                        onTap: () {
-                          Navigator.of(ctx).pop();
-                          onSelected(type);
-                        },
-                      );
-                    }),
-                  ],
-                ),
-              ),
+          isScrollControlled: true,
+          backgroundColor: AppColors.surface,
+          shape: const RoundedRectangleBorder(
+            borderRadius: BorderRadius.vertical(
+              top: Radius.circular(AppRadius.card),
             ),
           ),
+          builder: (_) => const _AddModuleSheet(),
         );
+        if (module != null) {
+          onAdded(module);
+        }
       },
       child: Container(
         width: double.infinity,
@@ -327,6 +288,213 @@ class _TypeSelector extends StatelessWidget {
         ),
       ),
     );
+  }
+}
+
+/// 添加模块的两段式底部弹窗。
+class _AddModuleSheet extends StatefulWidget {
+  const _AddModuleSheet();
+
+  @override
+  State<_AddModuleSheet> createState() => _AddModuleSheetState();
+}
+
+class _AddModuleSheetState extends State<_AddModuleSheet> {
+  WorkoutModuleType? _type;
+  WorkoutModuleUnit _unit = WorkoutModuleUnit.minutes;
+  TextEditingController? _valueController;
+  bool _invalid = false;
+
+  @override
+  void dispose() {
+    _valueController?.dispose();
+    super.dispose();
+  }
+
+  void _selectType(WorkoutModuleType type) {
+    if (type == _type) return;
+    final isDistance =
+        type == WorkoutModuleType.run || type == WorkoutModuleType.rest;
+    final controller = _valueController ??= TextEditingController();
+    setState(() {
+      _type = type;
+      _unit = isDistance ? WorkoutModuleUnit.meters : WorkoutModuleUnit.minutes;
+      controller.text = isDistance ? '800' : '5';
+      _invalid = false;
+    });
+  }
+
+  void _switchUnit(WorkoutModuleUnit unit) {
+    final controller = _valueController!;
+    setState(() {
+      final current = double.tryParse(controller.text);
+      _unit = unit;
+      if (unit == WorkoutModuleUnit.minutes &&
+          (current == null || current < 1)) {
+        controller.text = '5';
+      } else if (unit == WorkoutModuleUnit.meters &&
+          (current == null || current < 100)) {
+        controller.text = '800';
+      }
+      _invalid = false;
+    });
+  }
+
+  void _add() {
+    final value = double.tryParse(_valueController!.text.trim());
+    if (value == null || value <= 0) {
+      setState(() => _invalid = true);
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('请输入有效的数值')));
+      return;
+    }
+    Navigator.of(
+      context,
+    ).pop(WorkoutModule(type: _type!, unit: _unit, value: value));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final bottomInset = MediaQuery.viewPaddingOf(context).bottom;
+    return Padding(
+      padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(context).bottom),
+      child: Container(
+        width: double.infinity,
+        padding: EdgeInsets.fromLTRB(20, 10, 20, 20 + bottomInset),
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Center(
+                child: Container(
+                  width: 36,
+                  height: 4,
+                  decoration: const BoxDecoration(
+                    color: AppColors.textTertiary,
+                    borderRadius: BorderRadius.all(Radius.circular(2)),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 12),
+              Text('添加模块', style: Theme.of(context).textTheme.titleMedium),
+              const SizedBox(height: 8),
+              ...(_type == null ? _buildTypeStage() : _buildFormStage(context)),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  List<Widget> _buildTypeStage() {
+    return WorkoutModuleType.values.map((type) {
+      return ListTile(
+        contentPadding: EdgeInsets.zero,
+        leading: Icon(_typeIcon(type), color: AppColors.accent),
+        title: Text(_typeName(type)),
+        trailing: const Icon(
+          Icons.chevron_right,
+          color: AppColors.textTertiary,
+        ),
+        onTap: () => _selectType(type),
+      );
+    }).toList();
+  }
+
+  List<Widget> _buildFormStage(BuildContext context) {
+    return [
+      const Text(
+        '类型',
+        style: TextStyle(fontSize: 13, color: AppColors.textSecondary),
+      ),
+      const SizedBox(height: 8),
+      Wrap(
+        spacing: 8,
+        children: WorkoutModuleType.values.map((type) {
+          final selected = _type == type;
+          return ChoiceChip(
+            label: Text(_typeName(type)),
+            selected: selected,
+            onSelected: (value) {
+              if (value) _selectType(type);
+            },
+            selectedColor: AppColors.accent.withValues(alpha: 0.2),
+            labelStyle: TextStyle(
+              color: selected ? AppColors.accent : AppColors.textPrimary,
+            ),
+          );
+        }).toList(),
+      ),
+      const SizedBox(height: 16),
+      const Text(
+        '计量方式',
+        style: TextStyle(fontSize: 13, color: AppColors.textSecondary),
+      ),
+      const SizedBox(height: 8),
+      Row(
+        children: [
+          Expanded(
+            child: _UnitButton(
+              label: '时间 (min)',
+              selected: _unit == WorkoutModuleUnit.minutes,
+              onTap: () => _switchUnit(WorkoutModuleUnit.minutes),
+            ),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: _UnitButton(
+              label: '距离 (m)',
+              selected: _unit == WorkoutModuleUnit.meters,
+              onTap: () => _switchUnit(WorkoutModuleUnit.meters),
+            ),
+          ),
+        ],
+      ),
+      const SizedBox(height: 16),
+      const Text(
+        '数值',
+        style: TextStyle(fontSize: 13, color: AppColors.textSecondary),
+      ),
+      const SizedBox(height: 8),
+      TextField(
+        controller: _valueController,
+        keyboardType: TextInputType.number,
+        textAlign: TextAlign.center,
+        style: const TextStyle(fontSize: 24, fontWeight: FontWeight.w300),
+        onChanged: (_) {
+          if (_invalid) setState(() => _invalid = false);
+        },
+        decoration: InputDecoration(
+          hintText: _unit == WorkoutModuleUnit.minutes ? '5' : '800',
+          suffixText: _unit == WorkoutModuleUnit.minutes ? 'min' : 'm',
+          border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+        ),
+      ),
+      if (_invalid) ...[
+        const SizedBox(height: 6),
+        const Text(
+          '请输入有效的数值',
+          style: TextStyle(fontSize: 12, color: AppColors.danger),
+        ),
+      ],
+      const SizedBox(height: 20),
+      Row(
+        children: [
+          Expanded(
+            child: TextButton(
+              onPressed: () => Navigator.of(context).pop(),
+              child: const Text('取消'),
+            ),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: FilledButton(onPressed: _add, child: const Text('添加')),
+          ),
+        ],
+      ),
+    ];
   }
 }
 

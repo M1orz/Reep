@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../models/run_record.dart';
 import '../models/workout_plan.dart';
+import '../services/flutter_module_announcer.dart';
 import '../services/run_session.dart';
 import '../theme.dart';
 import '../utils/format.dart';
@@ -21,7 +22,7 @@ class RunningPage extends StatefulWidget {
 }
 
 class _RunningPageState extends State<RunningPage> {
-  final _session = RunSession();
+  final _session = RunSession(announcer: FlutterModuleAnnouncer());
 
   /// 地图默认关闭：纯数据界面更省电，也更符合专注跑步的场景。
   bool _showMap = false;

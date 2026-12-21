@@ -2,10 +2,12 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
-import 'package:location/location.dart';
+import 'package:geolocator/geolocator.dart';
 
 import '../models/run_record.dart';
 import '../models/workout_plan.dart';
+import 'module_announcement.dart';
+import 'workout_progress.dart';
 
 enum RunState { idle, running, paused, finished }
 
@@ -52,6 +54,11 @@ class ActiveModule {
 
 /// 跑步会话：负责计时、GPS 采样、距离累计。
 class RunSession extends ChangeNotifier {
+  RunSession({ModuleAnnouncer? announcer})
+      : _announcer = announcer ?? const NoopModuleAnnouncer();
+
+  final ModuleAnnouncer _announcer;
+
   RunState _state = RunState.idle;
   Duration _elapsed = Duration.zero;
   double _distanceMeters = 0;
@@ -61,25 +68,17 @@ class RunSession extends ChangeNotifier {
 
   final List<TrackPoint> _track = [];
   Timer? _ticker;
-  StreamSubscription<LocationData>? _positionSub;
-  LocationData? _lastLocation;
-
-  final Location _location = Location();
+  StreamSubscription<Position>? _positionSub;
+  Position? _lastLocation;
 
   /// 当前训练计划（null 表示自由跑）。
   WorkoutPlan? _workoutPlan;
 
-  /// 当前正在执行的模块索引。
-  int _currentModuleIndex = 0;
+  /// 训练模块游标；定位权限成功后创建，是模块状态的唯一写入者。
+  WorkoutProgress? _progress;
 
-  /// 上一个模块完成的时间点（用于计算模块内 elapsed）。
-  DateTime? _moduleStartTime;
-
-  /// 上一个模块完成时已跑距离（用于计算模块内 distance）。
-  double _moduleStartDistance = 0;
-
-  /// 当前模块已用时间（秒）。
-  double _currentModuleElapsed = 0;
+  bool _disposed = false;
+  int _startAttempt = 0;
 
   RunState get state => _state;
   Duration get elapsed => _elapsed;
@@ -100,11 +99,18 @@ class RunSession extends ChangeNotifier {
   /// 当前模块信息（仅在训练模式下有效）。
   ActiveModule? get activeModule {
     if (!isWorkout) return null;
-    final plan = _workoutPlan!;
-    if (_currentModuleIndex >= plan.modules.length) return null;
-    final module = plan.modules[_currentModuleIndex];
+    final progress = _progress;
+    if (progress == null) {
+      return ActiveModule(
+        index: 0,
+        module: _workoutPlan!.modules.first,
+        phase: ModulePhase.active,
+      );
+    }
+    if (!progress.hasCurrent) return null;
+    final module = _workoutPlan!.modules[progress.currentIndex];
     return ActiveModule(
-      index: _currentModuleIndex,
+      index: progress.currentIndex,
       module: module,
       phase: ModulePhase.active,
     );
@@ -113,7 +119,7 @@ class RunSession extends ChangeNotifier {
   /// 已完成模块数。
   int get completedModuleCount {
     if (!isWorkout) return 0;
-    return _currentModuleIndex;
+    return _progress?.currentIndex ?? 0;
   }
 
   /// 总模块数。
@@ -141,28 +147,38 @@ class RunSession extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// 定位权限检查。
+  ///
+  /// 这里刻意不调用 [Geolocator.isLocationServiceEnabled]：它在 Android 上固定
+  /// 走 fused 实现（geolocator_android 的
+  /// `GeolocationManager.isLocationServiceEnabled` 内部硬编码
+  /// `createLocationClient(context, false, null)`），最终调用 Google Play
+  /// services 的 `SettingsClient.checkLocationSettings()`。本机上正是这条 GMS
+  /// 设置检查反复拉起 `LocationSettingsCheckerActivity` 并销毁当前 Activity，
+  /// 导致定位请求始终注册不上。
+  ///
+  /// 定位服务是否开启改由 [Geolocator.getPositionStream] 的
+  /// `forceLocationManager` 路径检查（纯 `LocationManager.isProviderEnabled`，
+  /// 不经过 GMS），结果在 [_onPositionError] 中映射为 [error]。
   Future<bool> _ensurePermission() async {
-    final serviceEnabled = await _location.serviceEnabled();
-    if (!serviceEnabled) {
-      _error = '请先打开手机定位服务';
+    LocationPermission permission;
+    try {
+      permission = await Geolocator.checkPermission();
+      if (permission == LocationPermission.denied) {
+        permission = await Geolocator.requestPermission();
+      }
+    } catch (_) {
+      _error = '无法获取定位权限，请稍后重试';
       notifyListeners();
       return false;
     }
 
-    var permission = await _location.hasPermission();
-    if (permission != PermissionStatus.granted) {
-      permission = await _location.requestPermission();
-    }
-    if (permission != PermissionStatus.granted) {
+    if (permission != LocationPermission.whileInUse &&
+        permission != LocationPermission.always) {
       _error = '需要定位权限才能记录轨迹';
       notifyListeners();
       return false;
     }
-
-    await _location.changeSettings(
-      accuracy: LocationAccuracy.high,
-      distanceFilter: 5,
-    );
 
     _error = null;
     return true;
@@ -170,7 +186,11 @@ class RunSession extends ChangeNotifier {
 
   Future<void> start() async {
     if (_state == RunState.running) return;
+    final attempt = ++_startAttempt;
+    _announcer.stop();
+
     if (!await _ensurePermission()) return;
+    if (_disposed || attempt != _startAttempt) return;
 
     _state = RunState.running;
     _startedAt = DateTime.now();
@@ -178,12 +198,16 @@ class RunSession extends ChangeNotifier {
     _distanceMeters = 0;
     _track.clear();
     _lastLocation = null;
+    _progress = null;
 
-    // 初始化训练模块进度。
+    // 权限成功后创建游标；start 在返回前同步播报第一个模块。
     if (isWorkout) {
-      _currentModuleIndex = 0;
-      _moduleStartTime = DateTime.now();
-      _moduleStartDistance = 0;
+      _progress = WorkoutProgress.start(
+        _workoutPlan!,
+        now: DateTime.now(),
+        distanceMeters: _distanceMeters,
+        onModuleStart: _onModuleStart,
+      );
     }
 
     notifyListeners();
@@ -205,10 +229,10 @@ class RunSession extends ChangeNotifier {
     _lastLocation = null;
 
     // 恢复时重置模块计时，避免暂停期间被计入。
-    if (isWorkout) {
-      _moduleStartTime = DateTime.now();
-      _moduleStartDistance = _distanceMeters;
-    }
+    _progress?.markResumed(
+      now: DateTime.now(),
+      distanceMeters: _distanceMeters,
+    );
 
     _startTicker();
     notifyListeners();
@@ -216,6 +240,7 @@ class RunSession extends ChangeNotifier {
 
   /// 结束并返回本次记录；调用方负责持久化。
   RunRecord finish() {
+    _announcer.stop();
     _ticker?.cancel();
     _positionSub?.cancel();
     _positionSub = null;
@@ -232,6 +257,8 @@ class RunSession extends ChangeNotifier {
   }
 
   void reset() {
+    _startAttempt++;
+    _announcer.stop();
     _ticker?.cancel();
     _positionSub?.cancel();
     _positionSub = null;
@@ -242,9 +269,7 @@ class RunSession extends ChangeNotifier {
     _startedAt = null;
     _lastLocation = null;
     _workoutPlan = null;
-    _currentModuleIndex = 0;
-    _moduleStartTime = null;
-    _moduleStartDistance = 0;
+    _progress = null;
     _track.clear();
     notifyListeners();
   }
@@ -255,87 +280,78 @@ class RunSession extends ChangeNotifier {
       _elapsed += const Duration(seconds: 1);
 
       // 训练模式：推进当前模块计时。
-      if (isWorkout) {
-        _advanceModuleTimer(const Duration(seconds: 1));
-      }
+      _advanceModule(ModuleAdvanceSource.ticker);
 
       notifyListeners();
     });
   }
 
-  /// 每秒钟调用，检查当前模块是否完成并推进到下一个。
-  void _advanceModuleTimer(Duration delta) {
-    if (!isWorkout) return;
-    final plan = _workoutPlan!;
-    if (_currentModuleIndex >= plan.modules.length) return;
-
-    final module = plan.modules[_currentModuleIndex];
-
-    // 时间模块：累加已用时间。
-    if (module.unit == WorkoutModuleUnit.minutes && _moduleStartTime != null) {
-      final elapsed = DateTime.now().difference(_moduleStartTime!).inSeconds;
-      _currentModuleElapsed = elapsed.toDouble();
-    }
-
-    // 检查是否完成。
-    final active = ActiveModule(
-      index: _currentModuleIndex,
-      module: module,
-      phase: ModulePhase.active,
+  /// 唯一的模块推进入口；计时器与 GPS 距离都从这里进入。
+  void _advanceModule(ModuleAdvanceSource source) {
+    _progress?.advance(
+      source: source,
+      now: DateTime.now(),
+      distanceMeters: _distanceMeters,
     );
-    active.elapsedInModule = _currentModuleElapsed;
-    active.distanceInModule = _distanceMeters - _moduleStartDistance;
-
-    if (active.isComplete) {
-      _currentModuleIndex++;
-      _moduleStartTime = DateTime.now();
-      _moduleStartDistance = _distanceMeters;
-      _currentModuleElapsed = 0;
-
-      notifyListeners();
-    }
   }
 
-  /// 检查当前距离模块是否已完成。
-  void _checkModuleDistanceComplete() {
-    if (!isWorkout) return;
-    final plan = _workoutPlan!;
-    if (_currentModuleIndex >= plan.modules.length) return;
-
-    final module = plan.modules[_currentModuleIndex];
-    if (module.unit != WorkoutModuleUnit.meters) return;
-
-    final active = ActiveModule(
-      index: _currentModuleIndex,
-      module: module,
-      phase: ModulePhase.active,
-    );
-    active.distanceInModule = _distanceMeters - _moduleStartDistance;
-
-    if (active.isComplete) {
-      _currentModuleIndex++;
-      _moduleStartTime = DateTime.now();
-      _moduleStartDistance = _distanceMeters;
-      _currentModuleElapsed = 0;
-      notifyListeners();
+  void _onModuleStart(ModuleStart start) {
+    try {
+      _announcer.announce(start.module);
+    } catch (_) {
+      // 播报器违反不抛出契约时也不打断跑步状态机。
     }
   }
 
   void _startPositionStream() {
     _positionSub?.cancel();
-    _positionSub = _location.onLocationChanged.listen(_onLocation);
+    try {
+      _positionSub = Geolocator.getPositionStream(
+        locationSettings: AndroidSettings(
+          // 强制走系统 LocationManager，绕开 fused provider 与 Google Play
+          // services 的设置检查（本机上那条路径会反复拉起
+          // LocationSettingsCheckerActivity 并销毁 Activity）。
+          forceLocationManager: true,
+          accuracy: LocationAccuracy.high,
+          distanceFilter: 5,
+          intervalDuration: const Duration(seconds: 1),
+        ),
+      ).listen(
+        _onLocation,
+        onError: _onPositionError,
+        cancelOnError: false,
+      );
+    } catch (e) {
+      _onPositionError(e);
+    }
   }
 
-  void _onLocation(LocationData location) {
-    if (location.accuracy != null && location.accuracy! > 30) return;
+  /// 定位流错误：全部收敛到 [error]，不向页面抛出。
+  void _onPositionError(Object error) {
+    if (_disposed) return;
+    if (_state == RunState.idle || _state == RunState.finished) return;
+
+    if (error is LocationServiceDisabledException) {
+      _error = '请先打开手机定位服务';
+    } else if (error is PermissionDeniedException ||
+        error is PermissionDefinitionsNotFoundException ||
+        error is InvalidPermissionException) {
+      _error = '需要定位权限才能记录轨迹';
+    } else {
+      _error = '定位服务异常，请稍后重试';
+    }
+    notifyListeners();
+  }
+
+  void _onLocation(Position location) {
+    if (_disposed) return;
+    if (location.accuracy > 30) return;
     if (_state != RunState.running) {
       _lastLocation = null;
       return;
     }
 
-    _currentSpeedMps = location.speed != null && location.speed! >= 0
-        ? location.speed
-        : null;
+    _currentSpeedMps = location.speed >= 0 ? location.speed : null;
 
     final last = _lastLocation;
     if (last != null) {
@@ -351,9 +367,7 @@ class RunSession extends ChangeNotifier {
         _distanceMeters += delta;
 
         // 训练模式：检查距离模块是否完成。
-        if (isWorkout) {
-          _checkModuleDistanceComplete();
-        }
+        _advanceModule(ModuleAdvanceSource.gpsDistance);
       }
     }
 
@@ -362,7 +376,7 @@ class RunSession extends ChangeNotifier {
       TrackPoint(
         lat: location.latitude,
         lng: location.longitude,
-        timestamp: _locationDataToDateTime(location),
+        timestamp: location.timestamp.toLocal(),
       ),
     );
     notifyListeners();
@@ -384,23 +398,17 @@ class RunSession extends ChangeNotifier {
 
   static double _toRad(double deg) => deg * math.pi / 180;
 
-  static double _timeDiffSeconds(LocationData a, LocationData b) {
-    final ta = a.time;
-    final tb = b.time;
-    if (ta == null || tb == null) return 0;
-    return (tb - ta) / 1000;
-  }
-
-  static DateTime _locationDataToDateTime(LocationData loc) {
-    final t = loc.time;
-    if (t != null) return DateTime.fromMillisecondsSinceEpoch(t.toInt());
-    return DateTime.now();
+  static double _timeDiffSeconds(Position a, Position b) {
+    return b.timestamp.difference(a.timestamp).inMilliseconds / 1000;
   }
 
   @override
   void dispose() {
+    _disposed = true;
     _ticker?.cancel();
     _positionSub?.cancel();
+    _announcer.stop();
+    _announcer.dispose();
     super.dispose();
   }
 }

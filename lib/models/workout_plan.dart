@@ -2,11 +2,34 @@ import 'dart:convert';
 
 import 'package:shared_preferences/shared_preferences.dart';
 
-/// 模块类型。
-enum WorkoutModuleType { warmUp, run, rest, coolDown }
+/// 模块类型。label 用于界面显示，voiceLabel 用于语音播报。
+enum WorkoutModuleType {
+  warmUp('热身', '热身'),
+  run('跑', '跑步'),
+  rest('休息', '休息'),
+  coolDown('放松', '放松');
 
-/// 模块计量单位。
-enum WorkoutModuleUnit { minutes, meters }
+  const WorkoutModuleType(this.label, this.voiceLabel);
+
+  final String label;
+  final String voiceLabel;
+}
+
+/// 模块计量单位。suffix 用于界面显示，voiceUnit 用于语音播报。
+enum WorkoutModuleUnit {
+  minutes('min', '分钟'),
+  meters('m', '米');
+
+  const WorkoutModuleUnit(this.suffix, this.voiceUnit);
+
+  final String suffix;
+  final String voiceUnit;
+}
+
+/// 模块数值的显示格式：整数不带小数点。
+String formatModuleValue(double value) => value == value.toInt().toDouble()
+    ? value.toInt().toString()
+    : value.toStringAsFixed(1);
 
 /// 训练计划中的一个模块（如"跑 800m"、"休息 2min"）。
 class WorkoutModule {
@@ -21,22 +44,11 @@ class WorkoutModule {
   final double value;
 
   /// 显示标签，如 "跑 800m"、"休息 2min"。
-  String get label {
-    final typeLabel = switch (type) {
-      WorkoutModuleType.warmUp => '热身',
-      WorkoutModuleType.run => '跑',
-      WorkoutModuleType.rest => '休息',
-      WorkoutModuleType.coolDown => '放松',
-    };
-    final unitLabel = switch (unit) {
-      WorkoutModuleUnit.minutes => 'min',
-      WorkoutModuleUnit.meters => 'm',
-    };
-    final displayValue = value == value.toInt().toDouble()
-        ? value.toInt().toString()
-        : value.toStringAsFixed(1);
-    return '$typeLabel $displayValue$unitLabel';
-  }
+  String get label =>
+      '${type.label} ${formatModuleValue(value)}${unit.suffix}';
+
+  /// 语音目标，如 "800 米"、"2 分钟"，不含句子结构。
+  String get voiceTarget => '${formatModuleValue(value)} ${unit.voiceUnit}';
 
   /// 总时长（秒）。按 unit 换算。
   double get durationSeconds {
