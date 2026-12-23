@@ -1,11 +1,12 @@
 import 'package:flutter/material.dart';
 
 import '../models/run_record.dart';
+import '../models/workout_plan.dart';
 import '../theme.dart';
 import '../utils/format.dart';
+import '../widgets/home_run_selector.dart';
 import '../widgets/live_location_map.dart';
 import 'history_page.dart';
-import 'run_detail_page.dart';
 import 'running_page.dart';
 import 'workout_select_page.dart';
 
@@ -20,8 +21,11 @@ class HomePage extends StatefulWidget {
 
 class _HomePageState extends State<HomePage> {
   List<RunRecord> _records = [];
+  List<WorkoutPlan> _plans = [];
   bool _loading = true;
   bool _locationActive = true;
+  HomeRunMode _mode = HomeRunMode.free;
+  WorkoutPlan? _selectedPlan;
 
   @override
   void initState() {
@@ -31,12 +35,43 @@ class _HomePageState extends State<HomePage> {
 
   Future<void> _refresh() async {
     final records = await widget.repository.load();
+    final plans = await _loadPlans();
     if (!mounted) return;
     setState(() {
       _records = records;
+      _plans = plans;
+      _selectedPlan = _repairSelectedPlan(plans);
       _loading = false;
     });
   }
+
+  Future<List<WorkoutPlan>> _loadPlans() async {
+    try {
+      return await WorkoutPlanRepository().load();
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  /// 计划列表刷新后，让选中项指向最新实例；被删除时清空选择。
+  WorkoutPlan? _repairSelectedPlan(List<WorkoutPlan> plans) {
+    final selected = _selectedPlan;
+    if (selected == null) return null;
+    for (final plan in plans) {
+      if (selected.id != null && plan.id == selected.id) return plan;
+    }
+    for (final plan in plans) {
+      if (plan.contentEquals(selected)) return plan;
+    }
+    return null;
+  }
+
+  bool get _startEnabled => _mode == HomeRunMode.free || _selectedPlan != null;
+
+  String get _startLabel => switch (_mode) {
+    HomeRunMode.free => '开始跑步',
+    HomeRunMode.plan => _selectedPlan == null ? '请选择计划' : '开始训练',
+  };
 
   List<RunRecord> get _thisWeek {
     final now = DateTime.now();
@@ -121,40 +156,26 @@ class _HomePageState extends State<HomePage> {
                     loading: _loading,
                   ),
                   const SizedBox(height: 40),
-                  _StartButton(onTap: _startRun),
-                  const SizedBox(height: 40),
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      Text('最近', style: Theme.of(context).textTheme.labelSmall),
-                      if (_records.length > 3)
-                        GestureDetector(
-                          onTap: _openHistory,
-                          child: const Text(
-                            '全部',
-                            style: TextStyle(
-                              fontSize: 12,
-                              color: AppColors.textSecondary,
-                            ),
-                          ),
-                        ),
-                    ],
+                  _StartButton(
+                    label: _startLabel,
+                    enabled: _startEnabled,
+                    onTap: _startRun,
                   ),
-                  const SizedBox(height: 12),
-                  if (_records.isEmpty && !_loading)
-                    const _EmptyHint()
-                  else
-                    ..._records
-                        .take(3)
-                        .map(
-                          (r) => Padding(
-                            padding: const EdgeInsets.only(bottom: 10),
-                            child: RunListTile(
-                              record: r,
-                              onTap: () => _openDetail(r),
-                            ),
-                          ),
-                        ),
+                  const SizedBox(height: 14),
+                  RunModeSelector(
+                    value: _mode,
+                    onChanged: (mode) => setState(() => _mode = mode),
+                  ),
+                  if (_mode == HomeRunMode.plan) ...[
+                    const SizedBox(height: 12),
+                    PlanWindow(
+                      plans: _plans,
+                      selectedPlan: _selectedPlan,
+                      loading: _loading,
+                      onSelect: (plan) => setState(() => _selectedPlan = plan),
+                      onManage: _managePlans,
+                    ),
+                  ],
                 ],
               ),
             ),
@@ -169,39 +190,40 @@ class _HomePageState extends State<HomePage> {
     setState(() => _locationActive = active);
   }
 
-  Future<void> _openDetail(RunRecord record) async {
-    _setLocationActive(false);
-    await Navigator.of(
-      context,
-    ).push(MaterialPageRoute(builder: (_) => RunDetailPage(record: record)));
-    if (!mounted) return;
-    _setLocationActive(true);
-  }
-
   Future<void> _startRun() async {
+    if (!_startEnabled) return;
+
+    final plan = _mode == HomeRunMode.plan ? _selectedPlan : null;
     _setLocationActive(false);
     try {
-      final selection = await Navigator.of(
-        context,
-      ).push(MaterialPageRoute(builder: (_) => const WorkoutSelectPage()));
-
-      if (selection is! WorkoutSelection) {
-        _refresh();
-        return;
-      }
-
       await Navigator.of(context).push(
         MaterialPageRoute(
-          builder: (_) => RunningPage(
-            repository: widget.repository,
-            workoutPlan: selection.plan,
-          ),
+          builder: (_) =>
+              RunningPage(repository: widget.repository, workoutPlan: plan),
         ),
       );
     } finally {
       if (mounted) _setLocationActive(true);
     }
     _refresh();
+  }
+
+  /// 打开既有的计划选择页做增删改；返回后刷新列表并修复选中项。
+  Future<void> _managePlans() async {
+    _setLocationActive(false);
+    try {
+      await Navigator.of(
+        context,
+      ).push(MaterialPageRoute(builder: (_) => const WorkoutSelectPage()));
+    } finally {
+      if (mounted) _setLocationActive(true);
+    }
+    final plans = await _loadPlans();
+    if (!mounted) return;
+    setState(() {
+      _plans = plans;
+      _selectedPlan = _repairSelectedPlan(plans);
+    });
   }
 
   Future<void> _openHistory() async {
@@ -335,51 +357,38 @@ class _MiniStat extends StatelessWidget {
 }
 
 class _StartButton extends StatelessWidget {
-  const _StartButton({required this.onTap});
+  const _StartButton({
+    required this.label,
+    required this.enabled,
+    required this.onTap,
+  });
 
+  final String label;
+  final bool enabled;
   final VoidCallback onTap;
 
   @override
   Widget build(BuildContext context) {
     return GestureDetector(
-      onTap: onTap,
-      child: Container(
+      onTap: enabled ? onTap : null,
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 180),
+        curve: Curves.easeOut,
         height: 64,
         decoration: BoxDecoration(
-          color: AppColors.accent,
+          color: enabled ? AppColors.accent : AppColors.surfaceHigh,
           borderRadius: BorderRadius.circular(AppRadius.chip),
         ),
         alignment: Alignment.center,
-        child: const Text(
-          '开始跑步',
+        child: Text(
+          label,
           style: TextStyle(
             fontSize: 16,
             fontWeight: FontWeight.w600,
             letterSpacing: 2,
-            color: Color(0xFF0A0A0B),
+            color: enabled ? const Color(0xFF0A0A0B) : AppColors.textTertiary,
           ),
         ),
-      ),
-    );
-  }
-}
-
-class _EmptyHint extends StatelessWidget {
-  const _EmptyHint();
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      width: double.infinity,
-      padding: const EdgeInsets.symmetric(vertical: 36),
-      decoration: BoxDecoration(
-        color: AppColors.surface,
-        borderRadius: BorderRadius.circular(AppRadius.card),
-      ),
-      child: const Text(
-        '还没有记录，去跑第一公里',
-        textAlign: TextAlign.center,
-        style: TextStyle(fontSize: 13, color: AppColors.textTertiary),
       ),
     );
   }

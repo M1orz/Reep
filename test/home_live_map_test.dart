@@ -7,7 +7,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:reep/models/run_record.dart';
 import 'package:reep/pages/home_page.dart';
-import 'package:reep/pages/workout_select_page.dart';
+import 'package:reep/pages/running_page.dart';
 import 'package:reep/services/home_location_controller.dart';
 import 'package:reep/widgets/live_location_map.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -116,7 +116,7 @@ void main() {
 
     await tester.tap(startLabel);
     await tester.pumpAndSettle();
-    expect(find.byType(WorkoutSelectPage), findsOneWidget);
+    expect(find.byType(RunningPage), findsOneWidget);
   });
 
   testWidgets('定位提示在小地图内完整显示并可点击', (tester) async {
