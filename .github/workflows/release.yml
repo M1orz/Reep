@@ -4,9 +4,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag (for example, v1.2.0)'
+        description: 'Release tag (for example, v1.2.1)'
         required: true
-        default: 'v1.2.0'
+        default: 'v1.2.1'
   push:
     tags:
       - 'v*'
@@ -72,6 +72,9 @@ jobs:
           body: |
             ## 更新内容
 
-            - 自定义训练模块开始时支持中文语音播报
+            - 首页新增「计划 / 自由跑」选择器和计划快捷窗口
+            - 首页新增实时位置地图
+            - 支持训练计划导入、导出和分享
+            - 训练模块开始时支持中文语音播报
+            - 计划管理页仅保留训练计划入口
             - 修复定位服务与 GPS 距离推进
-            - 优化训练模块编辑与底部弹层
