@@ -44,8 +44,7 @@ class WorkoutModule {
   final double value;
 
   /// 显示标签，如 "跑 800m"、"休息 2min"。
-  String get label =>
-      '${type.label} ${formatModuleValue(value)}${unit.suffix}';
+  String get label => '${type.label} ${formatModuleValue(value)}${unit.suffix}';
 
   /// 语音目标，如 "800 米"、"2 分钟"，不含句子结构。
   String get voiceTarget => '${formatModuleValue(value)} ${unit.voiceUnit}';
@@ -110,6 +109,27 @@ class WorkoutPlan {
     return modules.fold(0, (sum, m) => sum + m.distanceMeters);
   }
 
+  /// Whether two plans have the same name and module sequence.
+  ///
+  /// Local ids are intentionally ignored because imported plans always get a
+  /// new local id.
+  bool contentEquals(WorkoutPlan other) {
+    if (name.trim() != other.name.trim() ||
+        modules.length != other.modules.length) {
+      return false;
+    }
+    for (var index = 0; index < modules.length; index++) {
+      final current = modules[index];
+      final candidate = other.modules[index];
+      if (current.type != candidate.type ||
+          current.unit != candidate.unit ||
+          current.value != candidate.value) {
+        return false;
+      }
+    }
+    return true;
+  }
+
   Map<String, dynamic> toJson() => {
     'id': id,
     'name': name,
@@ -150,11 +170,47 @@ class WorkoutPlanRepository {
   /// 新增计划，返回分配了 id 的新计划。
   Future<WorkoutPlan> add(WorkoutPlan plan) async {
     final plans = await load();
-    final saved = plan.copyWith(
-      id: plan.id ?? DateTime.now().millisecondsSinceEpoch.toString(),
-    );
+    final saved = plan.copyWith(id: plan.id ?? _newId(plans));
     await save([...plans, saved]);
     return saved;
+  }
+
+  /// Import an external plan as a new local plan.
+  ///
+  /// The incoming id is never reused. Duplicate names get a readable suffix,
+  /// while content duplicate checks remain the caller's responsibility.
+  Future<WorkoutPlan> addImported(WorkoutPlan plan) async {
+    final plans = await load();
+    final name = _uniqueName(plan.name, plans);
+    final imported = WorkoutPlan(name: name, modules: List.of(plan.modules));
+    final saved = imported.copyWith(id: _newId(plans));
+    await save([...plans, saved]);
+    return saved;
+  }
+
+  String _newId(List<WorkoutPlan> plans) {
+    final base = DateTime.now().microsecondsSinceEpoch.toString();
+    var id = base;
+    var suffix = 1;
+    while (plans.any((plan) => plan.id == id)) {
+      id = '$base-${suffix++}';
+    }
+    return id;
+  }
+
+  String _uniqueName(String name, List<WorkoutPlan> plans) {
+    final base = name.trim();
+    final existing = plans.map((plan) => plan.name).toSet();
+    if (!existing.contains(base)) return base;
+
+    var suffix = '\uFF08\u5BFC\u5165\uFF09';
+    var candidate = '$base$suffix';
+    var number = 2;
+    while (existing.contains(candidate)) {
+      candidate = '$base\uFF08\u5BFC\u5165$number\uFF09';
+      number += 1;
+    }
+    return candidate;
   }
 
   /// 按 id 更新计划；不存在则新增。

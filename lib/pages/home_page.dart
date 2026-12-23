@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../models/run_record.dart';
 import '../theme.dart';
 import '../utils/format.dart';
+import '../widgets/live_location_map.dart';
 import 'history_page.dart';
 import 'run_detail_page.dart';
 import 'running_page.dart';
@@ -20,6 +21,7 @@ class HomePage extends StatefulWidget {
 class _HomePageState extends State<HomePage> {
   List<RunRecord> _records = [];
   bool _loading = true;
+  bool _locationActive = true;
 
   @override
   void initState() {
@@ -55,99 +57,164 @@ class _HomePageState extends State<HomePage> {
       (sum, r) => sum + r.duration,
     );
 
+    final size = MediaQuery.sizeOf(context);
+    final topInset = MediaQuery.paddingOf(context).top;
+
     return Scaffold(
-      body: SafeArea(
-        child: RefreshIndicator(
-          onRefresh: _refresh,
-          color: AppColors.accent,
-          backgroundColor: AppColors.surface,
-          child: ListView(
-            padding: const EdgeInsets.fromLTRB(24, 16, 24, 40),
-            children: [
-              _Header(onHistory: _openHistory),
-              const SizedBox(height: 44),
-              Text('本周', style: Theme.of(context).textTheme.labelSmall),
-              const SizedBox(height: 14),
-              _WeekSummary(
-                km: weekKm,
-                duration: weekDuration,
-                runs: week.length,
-                loading: _loading,
+      body: Stack(
+        fit: StackFit.expand,
+        children: [
+          Positioned.fill(
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                gradient: RadialGradient(
+                  center: Alignment(-1, -1),
+                  radius: 1.05,
+                  colors: [
+                    AppColors.bg.withValues(alpha: 0.88),
+                    AppColors.bg.withValues(alpha: 0.32),
+                    Colors.transparent,
+                  ],
+                  stops: [0.0, 0.48, 1.0],
+                ),
               ),
-              const SizedBox(height: 40),
-              _StartButton(onTap: _startRun),
-              const SizedBox(height: 40),
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            ),
+          ),
+          Positioned.fill(
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                gradient: LinearGradient(
+                  begin: Alignment.topCenter,
+                  end: Alignment.bottomCenter,
+                  colors: [
+                    AppColors.bg.withValues(alpha: 0.35),
+                    AppColors.bg.withValues(alpha: 0.65),
+                    AppColors.bg.withValues(alpha: 0.94),
+                  ],
+                ),
+              ),
+            ),
+          ),
+          Positioned(
+            top: topInset + 76,
+            right: 0,
+            width: size.width * 0.7,
+            height: size.height * 0.42,
+            child: LiveLocationMap(active: _locationActive),
+          ),
+          SafeArea(
+            child: RefreshIndicator(
+              onRefresh: _refresh,
+              color: AppColors.accent,
+              backgroundColor: AppColors.surface,
+              child: ListView(
+                padding: const EdgeInsets.fromLTRB(24, 16, 24, 40),
                 children: [
-                  Text('最近', style: Theme.of(context).textTheme.labelSmall),
-                  if (_records.length > 3)
-                    GestureDetector(
-                      onTap: _openHistory,
-                      child: const Text(
-                        '全部',
-                        style: TextStyle(
-                          fontSize: 12,
-                          color: AppColors.textSecondary,
-                        ),
-                      ),
-                    ),
-                ],
-              ),
-              const SizedBox(height: 12),
-              if (_records.isEmpty && !_loading)
-                const _EmptyHint()
-              else
-                ..._records
-                    .take(3)
-                    .map(
-                      (r) => Padding(
-                        padding: const EdgeInsets.only(bottom: 10),
-                        child: RunListTile(
-                          record: r,
-                          onTap: () => Navigator.of(context).push(
-                            MaterialPageRoute(
-                              builder: (_) => RunDetailPage(record: r),
+                  _Header(onHistory: _openHistory),
+                  const SizedBox(height: 44),
+                  Text('本周', style: Theme.of(context).textTheme.labelSmall),
+                  const SizedBox(height: 14),
+                  _WeekSummary(
+                    km: weekKm,
+                    duration: weekDuration,
+                    runs: week.length,
+                    loading: _loading,
+                  ),
+                  const SizedBox(height: 40),
+                  _StartButton(onTap: _startRun),
+                  const SizedBox(height: 40),
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Text('最近', style: Theme.of(context).textTheme.labelSmall),
+                      if (_records.length > 3)
+                        GestureDetector(
+                          onTap: _openHistory,
+                          child: const Text(
+                            '全部',
+                            style: TextStyle(
+                              fontSize: 12,
+                              color: AppColors.textSecondary,
                             ),
                           ),
                         ),
-                      ),
-                    ),
-            ],
+                    ],
+                  ),
+                  const SizedBox(height: 12),
+                  if (_records.isEmpty && !_loading)
+                    const _EmptyHint()
+                  else
+                    ..._records
+                        .take(3)
+                        .map(
+                          (r) => Padding(
+                            padding: const EdgeInsets.only(bottom: 10),
+                            child: RunListTile(
+                              record: r,
+                              onTap: () => _openDetail(r),
+                            ),
+                          ),
+                        ),
+                ],
+              ),
+            ),
           ),
-        ),
+        ],
       ),
     );
   }
 
-  Future<void> _startRun() async {
-    final selection = await Navigator.of(
+  void _setLocationActive(bool active) {
+    if (!mounted || _locationActive == active) return;
+    setState(() => _locationActive = active);
+  }
+
+  Future<void> _openDetail(RunRecord record) async {
+    _setLocationActive(false);
+    await Navigator.of(
       context,
-    ).push(MaterialPageRoute(builder: (_) => const WorkoutSelectPage()));
+    ).push(MaterialPageRoute(builder: (_) => RunDetailPage(record: record)));
+    if (!mounted) return;
+    _setLocationActive(true);
+  }
 
-    if (selection is! WorkoutSelection) {
-      _refresh();
-      return;
-    }
+  Future<void> _startRun() async {
+    _setLocationActive(false);
+    try {
+      final selection = await Navigator.of(
+        context,
+      ).push(MaterialPageRoute(builder: (_) => const WorkoutSelectPage()));
 
-    // 跳转到跑步页，传入训练计划。
-    await Navigator.of(context).push(
-      MaterialPageRoute(
-        builder: (_) => RunningPage(
-          repository: widget.repository,
-          workoutPlan: selection.plan,
+      if (selection is! WorkoutSelection) {
+        _refresh();
+        return;
+      }
+
+      await Navigator.of(context).push(
+        MaterialPageRoute(
+          builder: (_) => RunningPage(
+            repository: widget.repository,
+            workoutPlan: selection.plan,
+          ),
         ),
-      ),
-    );
+      );
+    } finally {
+      if (mounted) _setLocationActive(true);
+    }
     _refresh();
   }
 
   Future<void> _openHistory() async {
-    await Navigator.of(context).push(
-      MaterialPageRoute(
-        builder: (_) => HistoryPage(repository: widget.repository),
-      ),
-    );
+    _setLocationActive(false);
+    try {
+      await Navigator.of(context).push(
+        MaterialPageRoute(
+          builder: (_) => HistoryPage(repository: widget.repository),
+        ),
+      );
+    } finally {
+      if (mounted) _setLocationActive(true);
+    }
     _refresh();
   }
 }

@@ -5,6 +5,7 @@ import 'package:latlong2/latlong.dart';
 import '../models/run_record.dart';
 import '../theme.dart';
 import '../utils/coord_converter.dart';
+import 'reep_map_style.dart';
 
 /// 轨迹地图。高德栅格瓦片作底图，轨迹用强调色发光线绘制。
 ///
@@ -27,9 +28,9 @@ class TrackMap extends StatelessWidget {
 
   /// 轨迹点转为高德坐标系下的地图点。
   List<LatLng> get _points => track.map((p) {
-        final c = CoordConverter.wgs84ToGcj02(p.lat, p.lng);
-        return LatLng(c.lat, c.lng);
-      }).toList();
+    final c = CoordConverter.wgs84ToGcj02(p.lat, p.lng);
+    return LatLng(c.lat, c.lng);
+  }).toList();
 
   @override
   Widget build(BuildContext context) {
@@ -59,11 +60,10 @@ class TrackMap extends StatelessWidget {
           children: [
             TileLayer(
               // 高德栅格瓦片。style=7 为标准路网图，视觉最干净。
-              urlTemplate:
-                  'https://webrd0{s}.is.autonavi.com/appmaptile?lang=zh_cn&size=1&scale=1&style=8&x={x}&y={y}&z={z}',
-              subdomains: const ['1', '2', '3', '4'],
+              urlTemplate: reepMapTileUrl,
+              subdomains: reepMapSubdomains,
               userAgentPackageName: 'com.reep.reep',
-              tileBuilder: dimBackground ? _dimTileBuilder : null,
+              tileBuilder: dimBackground ? reepDarkTileBuilder : null,
             ),
             // 外层粗线做发光扩散，内层细线做主体。
             PolylineLayer(
@@ -100,23 +100,6 @@ class TrackMap extends StatelessWidget {
           ],
         ),
       ],
-    );
-  }
-
-  /// 把彩色瓦片压暗并降低饱和，融入深色主题。
-  static Widget _dimTileBuilder(
-    BuildContext context,
-    Widget tileWidget,
-    TileImage tile,
-  ) {
-    return ColorFiltered(
-      colorFilter: const ColorFilter.matrix(<double>[
-        0.28, 0.30, 0.10, 0, 6, //
-        0.24, 0.34, 0.10, 0, 6, //
-        0.24, 0.30, 0.16, 0, 8, //
-        0, 0, 0, 1, 0, //
-      ]),
-      child: tileWidget,
     );
   }
 }

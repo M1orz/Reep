@@ -45,5 +45,7 @@ Keep implementation details out of the map. Name only user paths, stable handles
 ## Features
 
 - [Start a free run](./start-free-run.md) covers mode selection, the running screen, pause, resume, and finish.
+- [Home live location map](./home-live-map.md) covers the dark home map, live position, permission, and lifecycle.
 - [Create a custom workout](./custom-workout.md) covers creating a plan, adding a module, saving it, and reopening it.
+- [Export and import workout plans](./plan-transfer.md) covers sharing a plan file and importing it through the system file picker.
 - [Review history and a run](./history-detail.md) covers opening history, opening a run detail, and deleting a record.

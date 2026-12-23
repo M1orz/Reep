@@ -43,7 +43,7 @@ $env:GRADLE_USER_HOME = "D:\dev\gradle-home"
 # Gradle/JVM 走代理拉取依赖；Kotlin 编译器进程内运行，避免守护进程写 AppData 被权限拒绝
 $env:JAVA_TOOL_OPTIONS = "-DsocksProxyHost=127.0.0.1 -DsocksProxyPort=10808"
 
-flutter build apk --release 2>&1 | Out-Null
+flutter build apk --release --target-platform android-arm,android-arm64,android-x64 2>&1 | Out-Null
 
 if (-not (Test-Path $APK_PATH)) {
     Write-Host "Error: APK not found at $APK_PATH" -ForegroundColor Red
