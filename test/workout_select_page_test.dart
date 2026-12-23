@@ -101,4 +101,28 @@ void main() {
     expect(transfer.sharedPlan!.id, saved.id);
     expect(transfer.sharedPlan!.contentEquals(saved), isTrue);
   });
+
+  testWidgets('manage plans mode hides the free-run entry', (tester) async {
+    await tester.pumpWidget(
+      const MaterialApp(home: WorkoutSelectPage(managePlans: true)),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('管理训练计划'), findsOneWidget);
+    expect(find.text('选择跑步模式'), findsNothing);
+    expect(find.text('自由跑'), findsNothing);
+    expect(find.text('无结构跑步，随意记录'), findsNothing);
+    // 自定义训练与导入入口在计划管理页保持可用。
+    expect(find.text('自定义训练'), findsOneWidget);
+    expect(find.text('导入训练计划'), findsOneWidget);
+  });
+
+  testWidgets('default mode still offers the free-run entry', (tester) async {
+    await tester.pumpWidget(const MaterialApp(home: WorkoutSelectPage()));
+    await tester.pumpAndSettle();
+
+    expect(find.text('选择跑步模式'), findsOneWidget);
+    expect(find.text('自由跑'), findsOneWidget);
+    expect(find.text('管理训练计划'), findsNothing);
+  });
 }

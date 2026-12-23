@@ -10,10 +10,18 @@ import 'workout_editor_page.dart';
 enum RunMode { free, workout }
 
 class WorkoutSelectPage extends StatefulWidget {
-  const WorkoutSelectPage({super.key, this.transfer, this.repository});
+  const WorkoutSelectPage({
+    super.key,
+    this.transfer,
+    this.repository,
+    this.managePlans = false,
+  });
 
   final WorkoutPlanTransfer? transfer;
   final WorkoutPlanRepository? repository;
+
+  /// true 表示只做计划管理：隐藏「自由跑」入口，标题改为计划管理。
+  final bool managePlans;
 
   @override
   State<WorkoutSelectPage> createState() => _WorkoutSelectPageState();
@@ -63,20 +71,24 @@ class _WorkoutSelectPageState extends State<WorkoutSelectPage> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text('选择跑步模式', style: text.headlineSmall),
+              Text(
+                widget.managePlans ? '管理训练计划' : '选择跑步模式',
+                style: text.headlineSmall,
+              ),
               const SizedBox(height: 32),
 
-              // 自由跑
-              _ModeCard(
-                icon: Icons.directions_run,
-                title: '自由跑',
-                subtitle: '无结构跑步，随意记录',
-                onTap: () => Navigator.of(
-                  context,
-                ).pop(const WorkoutSelection(mode: RunMode.free, plan: null)),
-              ),
-
-              const SizedBox(height: 16),
+              // 自由跑（计划管理入口不提供）
+              if (!widget.managePlans) ...[
+                _ModeCard(
+                  icon: Icons.directions_run,
+                  title: '自由跑',
+                  subtitle: '无结构跑步，随意记录',
+                  onTap: () => Navigator.of(
+                    context,
+                  ).pop(const WorkoutSelection(mode: RunMode.free, plan: null)),
+                ),
+                const SizedBox(height: 16),
+              ],
 
               // 自定义训练
               _ModeCard(

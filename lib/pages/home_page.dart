@@ -212,9 +212,11 @@ class _HomePageState extends State<HomePage> {
   Future<void> _managePlans() async {
     _setLocationActive(false);
     try {
-      await Navigator.of(
-        context,
-      ).push(MaterialPageRoute(builder: (_) => const WorkoutSelectPage()));
+      await Navigator.of(context).push(
+        MaterialPageRoute(
+          builder: (_) => const WorkoutSelectPage(managePlans: true),
+        ),
+      );
     } finally {
       if (mounted) _setLocationActive(true);
     }
