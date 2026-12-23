@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter_tts/flutter_tts.dart';
 
 import '../models/workout_plan.dart';
@@ -57,13 +58,22 @@ class FlutterModuleAnnouncer implements ModuleAnnouncer {
         _pendingText = null;
         try {
           await _tts.stop();
-          await _tts.speak(text).timeout(_speakTimeout);
-        } catch (_) {
+          final ok = await _tts.speak(text).timeout(_speakTimeout);
+          if (kDebugMode) {
+            debugPrint('[TTS] speak "$text" -> $ok');
+          }
+        } catch (e) {
           // 单次播报失败只影响语音，不向外传播。
+          if (kDebugMode) {
+            debugPrint('[TTS] speak failed: $e');
+          }
         }
       }
-    } catch (_) {
+    } catch (e) {
       // 初始化失败时静默降级为无播报。
+      if (kDebugMode) {
+        debugPrint('[TTS] worker failed: $e');
+      }
     } finally {
       _worker = null;
       if (!_disposed && _pendingText != null) _ensureWorker();
@@ -76,9 +86,19 @@ class FlutterModuleAnnouncer implements ModuleAnnouncer {
     try {
       await _tts.awaitSpeakCompletion(true);
       await _tts.setSpeechRate(_speechRate);
-      await _tts.setLanguage(_language);
-    } catch (_) {
+      // setLanguage 在语言不可用时返回 0 而非抛错，需显式检查。
+      final langOk = await _tts.setLanguage(_language);
+      if (kDebugMode) {
+        debugPrint('[TTS] configure: zh-CN available=${langOk == 1}');
+      }
+      if (langOk == 0 && kDebugMode) {
+        debugPrint('[TTS] zh-CN not available, falls back to system default');
+      }
+    } catch (e) {
       // 中文语音不可用时回退设备默认引擎，只尝试一次。
+      if (kDebugMode) {
+        debugPrint('[TTS] configure failed: $e');
+      }
     }
   }
 
