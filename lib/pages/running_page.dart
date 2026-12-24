@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../models/run_goal.dart';
 import '../models/run_record.dart';
 import '../models/workout_plan.dart';
 import '../services/flutter_module_announcer.dart';
@@ -10,12 +11,20 @@ import '../widgets/track_map.dart';
 import 'summary_page.dart';
 
 class RunningPage extends StatefulWidget {
-  const RunningPage({super.key, required this.repository, this.workoutPlan});
+  const RunningPage({
+    super.key,
+    required this.repository,
+    this.workoutPlan,
+    this.goal,
+  });
 
   final RunRepository repository;
 
   /// 可选的训练计划。为 null 时表示自由跑。
   final WorkoutPlan? workoutPlan;
+
+  /// 可选的跑步目标（距离 / 时间）。与训练计划互斥：带目标时为 null。
+  final RunGoal? goal;
 
   @override
   State<RunningPage> createState() => _RunningPageState();
@@ -26,6 +35,9 @@ class _RunningPageState extends State<RunningPage> {
 
   /// 地图默认关闭：纯数据界面更省电，也更符合专注跑步的场景。
   bool _showMap = false;
+
+  /// 目标达成后自动结束，保证只触发一次。
+  bool _goalFinished = false;
 
   @override
   void initState() {
@@ -40,7 +52,11 @@ class _RunningPageState extends State<RunningPage> {
     _session.start();
   }
 
-  void _onChange() => setState(() {});
+  void _onChange() {
+    if (!mounted) return;
+    setState(() {});
+    _maybeAutoFinishGoal();
+  }
 
   @override
   void dispose() {
@@ -49,11 +65,15 @@ class _RunningPageState extends State<RunningPage> {
     super.dispose();
   }
 
-  Future<void> _finish() async {
+  /// 结束本次跑步并保存。
+  ///
+  /// [goalReached] 为 true 表示目标达成后的自动结束：此时即使距离不足
+  /// 10 米也照常保存，因为目标本身已经达成；手动结束仍沿用短跑丢弃规则。
+  Future<void> _finish({bool goalReached = false}) async {
     final record = _session.finish();
     if (!mounted) return;
 
-    if (record.distanceMeters < 10) {
+    if (!goalReached && record.distanceMeters < 10) {
       // 距离过短不保存，直接退出。
       Navigator.of(context).pop();
       return;
@@ -64,6 +84,23 @@ class _RunningPageState extends State<RunningPage> {
     await Navigator.of(context).pushReplacement(
       MaterialPageRoute(builder: (_) => SummaryPage(record: record)),
     );
+  }
+
+  /// 目标达成时自动结束一次：保存记录并跳到总结页。
+  void _maybeAutoFinishGoal() {
+    final goal = widget.goal;
+    if (goal == null || _goalFinished) return;
+    // 只在跑动中判定；暂停时计时已停，不会误触发。
+    if (_session.state != RunState.running) return;
+
+    final reached = goal.isReached(
+      distanceMeters: _session.distanceMeters,
+      elapsed: _session.elapsed,
+    );
+    if (!reached) return;
+
+    _goalFinished = true;
+    _finish(goalReached: true);
   }
 
   @override
@@ -91,6 +128,12 @@ class _RunningPageState extends State<RunningPage> {
                   ),
                 ],
               ),
+
+              // 目标模式：显示目标值与剩余量。
+              if (widget.goal != null) ...[
+                const SizedBox(height: 14),
+                _GoalIndicator(goal: widget.goal!, session: _session),
+              ],
 
               // 训练模式：显示当前模块信息。
               if (_session.isWorkout) ...[
@@ -275,6 +318,67 @@ class _LiveStat extends StatelessWidget {
           ),
         ),
       ],
+    );
+  }
+}
+
+/// 目标指示器：目标值、剩余量与完成进度。
+class _GoalIndicator extends StatelessWidget {
+  const _GoalIndicator({required this.goal, required this.session});
+
+  final RunGoal goal;
+  final RunSession session;
+
+  @override
+  Widget build(BuildContext context) {
+    final text = Theme.of(context).textTheme;
+    final distanceMeters = session.distanceMeters;
+    final elapsed = session.elapsed;
+
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
+      decoration: BoxDecoration(
+        color: AppColors.surface,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: AppColors.surfaceHigh),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Text(
+                goal.targetLabel,
+                style: text.labelSmall?.copyWith(
+                  color: AppColors.textSecondary,
+                ),
+              ),
+              Text(
+                goal.remainingLabel(
+                  distanceMeters: distanceMeters,
+                  elapsed: elapsed,
+                ),
+                style: text.labelSmall?.copyWith(color: AppColors.accent),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          ClipRRect(
+            borderRadius: BorderRadius.circular(3),
+            child: LinearProgressIndicator(
+              value: goal.progress(
+                distanceMeters: distanceMeters,
+                elapsed: elapsed,
+              ),
+              backgroundColor: AppColors.surfaceHigh,
+              valueColor: const AlwaysStoppedAnimation(AppColors.accent),
+              minHeight: 4,
+            ),
+          ),
+        ],
+      ),
     );
   }
 }

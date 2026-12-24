@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 
+import '../models/home_wheel_config.dart';
+import '../models/run_goal.dart';
 import '../models/run_record.dart';
 import '../models/workout_plan.dart';
 import '../theme.dart';
@@ -27,6 +29,13 @@ class _HomePageState extends State<HomePage> {
   HomeRunMode _mode = HomeRunMode.free;
   WorkoutPlan? _selectedPlan;
 
+  /// 轮盘启用的模块与顺序；加载配置前用默认值，保证首帧与既有行为一致。
+  List<HomeRunMode> _modes = kDefaultHomeWheelModes;
+
+  /// 目标模式的设定值：距离为公里，时间为分钟。
+  double _distanceKm = 3;
+  int _timeMinutes = 30;
+
   @override
   void initState() {
     super.initState();
@@ -36,13 +45,33 @@ class _HomePageState extends State<HomePage> {
   Future<void> _refresh() async {
     final records = await widget.repository.load();
     final plans = await _loadPlans();
+    final config = await loadHomeWheelConfig();
     if (!mounted) return;
     setState(() {
       _records = records;
       _plans = plans;
       _selectedPlan = _repairSelectedPlan(plans);
+      _applyWheelModes(config.modes);
       _loading = false;
     });
+  }
+
+  /// 应用轮盘配置：当前模式被移除时回退到第一个剩余模块，
+  /// 「计划」被移除时清掉已选计划，避免残留的计划窗口。
+  void _applyWheelModes(List<HomeRunMode> modes) {
+    final next = modes.isEmpty ? kDefaultHomeWheelModes : modes;
+    _modes = next;
+    if (!next.contains(_mode)) _mode = next.first;
+    if (!next.contains(HomeRunMode.plan)) _selectedPlan = null;
+  }
+
+  /// 打开轮盘编辑器；保存后立即生效并写入本地。
+  Future<void> _editWheel() async {
+    final next = await showHomeWheelEditor(context, _modes);
+    if (next == null || next.isEmpty || !mounted) return;
+    await saveHomeWheelConfig(HomeWheelConfig(next));
+    if (!mounted) return;
+    setState(() => _applyWheelModes(next));
   }
 
   Future<List<WorkoutPlan>> _loadPlans() async {
@@ -66,12 +95,28 @@ class _HomePageState extends State<HomePage> {
     return null;
   }
 
-  bool get _startEnabled => _mode == HomeRunMode.free || _selectedPlan != null;
-
-  String get _startLabel => switch (_mode) {
-    HomeRunMode.free => '开始跑步',
-    HomeRunMode.plan => _selectedPlan == null ? '请选择计划' : '开始训练',
+  bool get _startEnabled => switch (_mode) {
+    HomeRunMode.free => true,
+    HomeRunMode.plan => _selectedPlan != null,
+    HomeRunMode.distance => _distanceKm > 0,
+    HomeRunMode.time => _timeMinutes > 0,
   };
+
+  /// 当前模式对应的目标；计划与自由跑不带目标。
+  RunGoal? get _goal => switch (_mode) {
+    HomeRunMode.distance => RunGoal.distance(_distanceKm),
+    HomeRunMode.time => RunGoal.duration(Duration(minutes: _timeMinutes)),
+    HomeRunMode.plan || HomeRunMode.free => null,
+  };
+
+  String get _startLabel {
+    final goal = _goal;
+    return switch (_mode) {
+      HomeRunMode.free => '开始跑步',
+      HomeRunMode.plan => _selectedPlan == null ? '请选择计划' : '开始训练',
+      HomeRunMode.distance || HomeRunMode.time => '开始 ${goal!.shortLabel}',
+    };
+  }
 
   List<RunRecord> get _thisWeek {
     final now = DateTime.now();
@@ -94,6 +139,11 @@ class _HomePageState extends State<HomePage> {
 
     final size = MediaQuery.sizeOf(context);
     final topInset = MediaQuery.paddingOf(context).top;
+
+    // 底部固定区：开始按钮 → 轮盘 → 计划/目标窗口，三者互不推动。
+    final startBottom = size.height * 0.08;
+    final wheelBottom = startBottom + 64 + 28;
+    final windowBottom = wheelBottom + 64 + 12;
 
     return Scaffold(
       body: Stack(
@@ -143,7 +193,12 @@ class _HomePageState extends State<HomePage> {
               color: AppColors.accent,
               backgroundColor: AppColors.surface,
               child: ListView(
-                padding: const EdgeInsets.fromLTRB(24, 16, 24, 40),
+                padding: EdgeInsets.fromLTRB(
+                  24,
+                  16,
+                  24,
+                  size.height * 0.08 + 64 + 28 + 64 + 12 + 176 + 24,
+                ),
                 children: [
                   _Header(onHistory: _openHistory),
                   const SizedBox(height: 44),
@@ -155,29 +210,72 @@ class _HomePageState extends State<HomePage> {
                     runs: week.length,
                     loading: _loading,
                   ),
-                  const SizedBox(height: 40),
-                  _StartButton(
-                    label: _startLabel,
-                    enabled: _startEnabled,
-                    onTap: _startRun,
-                  ),
-                  const SizedBox(height: 14),
-                  RunModeSelector(
-                    value: _mode,
-                    onChanged: (mode) => setState(() => _mode = mode),
-                  ),
-                  if (_mode == HomeRunMode.plan) ...[
-                    const SizedBox(height: 12),
-                    PlanWindow(
-                      plans: _plans,
-                      selectedPlan: _selectedPlan,
-                      loading: _loading,
-                      onSelect: (plan) => setState(() => _selectedPlan = plan),
-                      onManage: _managePlans,
-                    ),
-                  ],
                 ],
               ),
+            ),
+          ),
+          Positioned(
+            left: 24,
+            right: 24,
+            bottom: wheelBottom,
+            child: RunModeSelector(
+              value: _mode,
+              modes: _modes,
+              onChanged: (mode) => setState(() => _mode = mode),
+            ),
+          ),
+          if (_mode == HomeRunMode.plan)
+            Positioned(
+              left: 24,
+              right: 24,
+              bottom: windowBottom,
+              child: PlanWindow(
+                plans: _plans,
+                selectedPlan: _selectedPlan,
+                loading: _loading,
+                onSelect: (plan) => setState(() => _selectedPlan = plan),
+                onManage: _managePlans,
+              ),
+            ),
+          if (_mode == HomeRunMode.distance || _mode == HomeRunMode.time)
+            Positioned(
+              left: 24,
+              right: 24,
+              bottom: windowBottom,
+              child: GoalWindow(
+                target: _mode == HomeRunMode.distance
+                    ? GoalTarget.distance
+                    : GoalTarget.time,
+                value: _mode == HomeRunMode.distance
+                    ? _distanceKm
+                    : _timeMinutes.toDouble(),
+                onChanged: _setGoalValue,
+              ),
+            ),
+          Positioned(
+            left: 24,
+            right: 24,
+            bottom: startBottom,
+            child: Stack(
+              clipBehavior: Clip.none,
+              children: [
+                Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const SizedBox(height: 28),
+                    _StartButton(
+                      label: _startLabel,
+                      enabled: _startEnabled,
+                      onTap: _startRun,
+                    ),
+                  ],
+                ),
+                Positioned(
+                  top: 0,
+                  right: 0,
+                  child: WheelEditButton(onPressed: _editWheel),
+                ),
+              ],
             ),
           ),
         ],
@@ -190,16 +288,31 @@ class _HomePageState extends State<HomePage> {
     setState(() => _locationActive = active);
   }
 
+  /// 目标窗口回调：距离存公里，时间存分钟（输入只允许整数）。
+  void _setGoalValue(double value) {
+    setState(() {
+      if (_mode == HomeRunMode.distance) {
+        _distanceKm = value;
+      } else if (_mode == HomeRunMode.time) {
+        _timeMinutes = value.round();
+      }
+    });
+  }
+
   Future<void> _startRun() async {
     if (!_startEnabled) return;
 
     final plan = _mode == HomeRunMode.plan ? _selectedPlan : null;
+    final goal = _goal;
     _setLocationActive(false);
     try {
       await Navigator.of(context).push(
         MaterialPageRoute(
-          builder: (_) =>
-              RunningPage(repository: widget.repository, workoutPlan: plan),
+          builder: (_) => RunningPage(
+            repository: widget.repository,
+            workoutPlan: plan,
+            goal: goal,
+          ),
         ),
       );
     } finally {

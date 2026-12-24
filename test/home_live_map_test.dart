@@ -104,14 +104,19 @@ void main() {
     final areaRatio = (map.width * map.height) / (screen.width * screen.height);
     expect(areaRatio, inInclusiveRange(0.15, 0.30), reason: '地图应占 15%–25%');
 
-    // 起跑按钮压在地图上，点击仍要落到按钮（地图不拦截手势）。
+    // 起跑按钮位于地图下方，点击仍要正常工作。
     final startLabel = find.text('开始跑步');
     final labelRect = tester.getRect(startLabel);
-    expect(map.overlaps(labelRect), isTrue, reason: '该用例要求按钮与地图重叠');
     expect(
-      map.contains(tester.getCenter(startLabel)),
-      isTrue,
-      reason: '点击点必须落在地图范围内',
+      labelRect.top,
+      greaterThanOrEqualTo(map.bottom),
+      reason: '起跑按钮应位于地图下方',
+    );
+    final bottomRatio = (screen.height - labelRect.bottom) / screen.height;
+    expect(
+      bottomRatio,
+      inInclusiveRange(0.05, 0.12),
+      reason: '起跑按钮应位于屏幕底部约 10% 区域',
     );
 
     await tester.tap(startLabel);
