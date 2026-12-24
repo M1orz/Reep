@@ -4,9 +4,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag (for example, v1.2.1)'
+        description: 'Release tag (for example, v1.2.2)'
         required: true
-        default: 'v1.2.1'
+        default: 'v1.2.2'
   push:
     tags:
       - 'v*'
@@ -72,9 +72,10 @@ jobs:
           body: |
             ## 更新内容
 
-            - 首页新增「计划 / 自由跑」选择器和计划快捷窗口
+            - 轮盘新增「距离 / 时间」目标跑，设置目标后达标自动结束
+            - 轮盘支持自定义顺序、增删模块和计划开关
+            - 首页轮盘固定在底部，编辑入口移到开始按钮右上方
             - 首页新增实时位置地图
             - 支持训练计划导入、导出和分享
             - 训练模块开始时支持中文语音播报
-            - 计划管理页仅保留训练计划入口
             - 修复定位服务与 GPS 距离推进
